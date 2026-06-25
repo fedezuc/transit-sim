@@ -15,9 +15,31 @@ const els = {
   delayed: $('count-delayed'), punct: $('count-punct'), hist: $('hist'),
   status: $('status'), typeWrap: $('type-filters'), tooltip: $('tooltip'),
   ticks: $('ticks'), detail: $('detail'), detailBody: $('detail-body'), detailClose: $('detail-close'),
+  theme: $('btn-theme'),
 };
 buildLegend($('legend'));
 buildHistogram(els.hist);
+
+// --- Theme (dark default; honours saved choice, else OS preference) -----------
+const THEME_KEY = 'tr-theme';
+function initialTheme() {
+  const saved = localStorage.getItem(THEME_KEY);
+  if (saved === 'light' || saved === 'dark') return saved;
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+let theme = initialTheme();
+function applyThemeDom(mode) {
+  if (mode === 'light') document.documentElement.dataset.theme = 'light';
+  else delete document.documentElement.dataset.theme;
+  if (els.theme) els.theme.textContent = mode === 'light' ? '☀' : '☾';
+}
+applyThemeDom(theme); // paint panels in the right palette before first frame
+function toggleTheme() {
+  theme = theme === 'light' ? 'dark' : 'light';
+  applyThemeDom(theme);
+  if (renderer) renderer.setTheme(theme);
+  localStorage.setItem(THEME_KEY, theme);
+}
 
 // --- State -------------------------------------------------------------------
 const sim = new Sim();
@@ -255,6 +277,7 @@ els.typeWrap.addEventListener('change', () => {
   renderFrame();
 });
 els.detailClose.addEventListener('click', clearSelection);
+els.theme.addEventListener('click', toggleTheme);
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && sim.data) {
     e.preventDefault();
@@ -266,6 +289,7 @@ window.addEventListener('keydown', (e) => {
 renderer = new Renderer('map', {
   onPick: (train) => selectTrain(train),
   onHover: (train, info) => showTooltip(train, info),
+  theme,
 });
 
 // Dev-only hook so the picking/detail flow can be exercised programmatically

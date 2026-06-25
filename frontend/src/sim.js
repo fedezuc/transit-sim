@@ -127,8 +127,9 @@ export class Sim {
       col[m * 4 + 1] = c[1];
       col[m * 4 + 2] = c[2];
       col[m * 4 + 3] = 255;
-      // Late trains read larger so the eye is drawn to problems, not every dot equally.
-      rad[m] = delay >= 21 ? 5.4 : delay >= 11 ? 4.5 : delay >= 6 ? 3.7 : 3;
+      // Late trains read larger so the eye is drawn to problems, not every dot
+      // equally; the on-time majority stays small so dense hubs don't blob.
+      rad[m] = delay >= 21 ? 5.4 : delay >= 11 ? 4.4 : delay >= 6 ? 3.5 : 2.6;
       rl[m] = tr;
       tr._delay = delay; // stash for the detail panel / tooltip
       if (delay >= 6) delayed++;

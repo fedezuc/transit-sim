@@ -7,33 +7,60 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { MapboxOverlay } from '@deck.gl/mapbox';
 import { ScatterplotLayer, PathLayer, TextLayer } from '@deck.gl/layers';
 
-// Self-contained dark style — no external tiles, so the app runs fully offline.
-// The DB network itself is the basemap, per the brief.
-const STYLE = {
-  version: 8,
-  sources: {},
-  glyphs: 'https://localhost/{fontstack}/{range}.pbf', // satisfies the validator; never fetched (no text layers)
-  layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#070b13' } }],
-};
-
 // Zoom at which station labels switch from plain city names ("Berlin") to full
 // station names ("Berlin Hbf"). Roughly city level — tune to taste.
 const LABEL_DETAIL_ZOOM = 7.5;
 
+// Per-theme map palette. The page background itself is CSS (var(--bg) on #map),
+// so the transparent map canvas always shows the right colour. Train-dot colours
+// come from the delay ramp (colors.js) and read on both, so they're not themed.
+const PALETTES = {
+  dark: {
+    netEl: [[86, 132, 178, 200], [70, 110, 152, 180], [56, 86, 120, 165]],
+    netPlain: [54, 66, 86, 150],
+    route: [96, 126, 168, 150],
+    routeApprox: [78, 96, 124, 70],
+    stationFill: [14, 20, 32, 220],
+    stationLine: [180, 200, 225, 150],
+    label: [206, 219, 236, 235],
+    labelOutline: [4, 7, 14, 255],
+    dotStroke: [7, 11, 19],
+    markerLine: [255, 255, 255, 255],
+  },
+  light: {
+    netEl: [[44, 98, 158, 205], [96, 134, 180, 175], [150, 172, 200, 150]],
+    netPlain: [176, 188, 204, 150],
+    route: [104, 134, 182, 165],
+    routeApprox: [150, 166, 192, 95],
+    stationFill: [255, 255, 255, 235],
+    stationLine: [86, 112, 148, 200],
+    label: [34, 50, 72, 245],
+    labelOutline: [255, 255, 255, 230],
+    dotStroke: [233, 237, 243],
+    markerLine: [28, 42, 62, 255],
+  },
+};
+
 // Network line styling. Electrified lines read brighter/cooler; width scales with
 // max speed so the high-speed spine stands out.
-function netColor(el, spd) {
+function netColor(pal, el, spd) {
   if (el) {
-    if (spd >= 200) return [86, 132, 178, 200];
-    if (spd >= 160) return [70, 110, 152, 180];
-    return [56, 86, 120, 165];
+    if (spd >= 200) return pal.netEl[0];
+    if (spd >= 160) return pal.netEl[1];
+    return pal.netEl[2];
   }
-  return [54, 66, 86, 150];
+  return pal.netPlain;
 }
 function netWidth(spd, trk) {
   let w = spd >= 230 ? 1.5 : spd >= 160 ? 1.15 : spd >= 100 ? 0.85 : 0.62;
   if (trk === 2) w += 0.25;
   return w;
+}
+
+// Train-dot radius multiplier by zoom: small at national view (so dense hubs don't
+// blob together), larger as you zoom in and the dots spread out.
+function radiusScaleFor(z) {
+  return Math.max(0.5, Math.min(1.7, 0.5 + (z - 5) * 0.17));
 }
 
 function flatToPairs(flat) {
@@ -43,12 +70,23 @@ function flatToPairs(flat) {
 }
 
 export class Renderer {
-  constructor(container, { onPick, onHover }) {
+  constructor(container, { onPick, onHover, theme = 'dark' }) {
     this.onPick = onPick;
     this.onHover = onHover;
+    this.theme = PALETTES[theme] ? theme : 'dark';
+    this.pal = PALETTES[this.theme];
+    // Self-contained style — no external tiles, so the app runs fully offline. The
+    // DB network itself is the basemap, per the brief. No background layer: the map
+    // canvas is transparent and the themed page background (#map { background })
+    // shows through, so it stays in sync with the theme with no layer juggling.
     this.map = new maplibregl.Map({
       container,
-      style: STYLE,
+      style: {
+        version: 8,
+        sources: {},
+        glyphs: 'https://localhost/{fontstack}/{range}.pbf', // satisfies the validator; never fetched
+        layers: [],
+      },
       center: [10.3, 51.1],
       zoom: 5.4,
       minZoom: 4,
@@ -58,7 +96,11 @@ export class Renderer {
     });
     this.map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
     this.overlay = new MapboxOverlay({
-      interleaved: false,
+      // Interleaved: deck draws into MapLibre's own GL canvas (one canvas), so the
+      // layers composite directly over the background colour. A separate overlay
+      // canvas leaves a faint tint that's invisible on the dark theme but greys out
+      // the light one.
+      interleaved: true,
       layers: [],
       pickingRadius: 5,
       getCursor: ({ isHovering }) => (isHovering ? 'pointer' : 'grab'),
@@ -83,14 +125,46 @@ export class Renderer {
     };
     this._frame = 0;
     this._stations = null;
+    this._netRaw = null;
+    this._legsRaw = null;
+    this._trainProps = null;
     this._labelBucket = -1;
-    this.map.on('zoom', () => this._refreshLabels());
+    this._radiusScale = radiusScaleFor(5.4);
+    this.map.on('zoom', () => {
+      const s = radiusScaleFor(this.map.getZoom());
+      if (s !== this._radiusScale) {
+        this._radiusScale = s;
+        if (this._trainProps) this._buildTrains(); // rescale even while paused
+      }
+      this._refreshLabels();
+    });
+  }
+
+  // Swap the map palette and rebuild every themed layer from stored raw inputs.
+  setTheme(mode) {
+    if (!PALETTES[mode] || mode === this.theme) return;
+    this.theme = mode;
+    this.pal = PALETTES[mode];
+    // The page background is CSS (var(--bg) on #map) and is switched by main.js,
+    // so here we only rebuild the deck layers in the new palette.
+    if (this._netRaw) this.setNetwork(this._netRaw);
+    if (this._legsRaw) this.setRoutes(this._legsRaw);
+    if (this._stations) {
+      this._buildStations();
+      this._lastLabelZoom = -99;
+      this._lastDetail = undefined;
+      this._refreshLabels();
+    }
+    if (this._trainProps) this._buildTrains();
+    this._sync();
   }
 
   setNetwork(net) {
+    this._netRaw = net;
+    const pal = this.pal;
     const data = net.lines.map((flat, i) => ({
       path: flatToPairs(flat),
-      c: netColor(net.el ? net.el[i] : 0, net.spd ? net.spd[i] : 0),
+      c: netColor(pal, net.el ? net.el[i] : 0, net.spd ? net.spd[i] : 0),
       w: netWidth(net.spd ? net.spd[i] : 0, net.trk ? net.trk[i] : 0),
     }));
     this.layers.network = new PathLayer({
@@ -113,17 +187,19 @@ export class Renderer {
   // `legs`), so every train sits on a lit rail. Two-point legs are straight-line
   // fallbacks (no resolved track) — drawn dimmer as approximate connectors.
   setRoutes(legs) {
+    this._legsRaw = legs;
+    const pal = this.pal;
     const real = [];
     const approx = [];
     for (const flat of legs) (flat.length > 4 ? real : approx).push({ path: flatToPairs(flat) });
     this.layers.routes = new PathLayer({
       id: 'routes', data: real, getPath: (d) => d.path,
-      getColor: [96, 126, 168, 150], getWidth: 1.3, widthUnits: 'pixels', widthMinPixels: 0.9,
+      getColor: pal.route, getWidth: 1.3, widthUnits: 'pixels', widthMinPixels: 0.9,
       capRounded: true, jointRounded: true, parameters: { depthTest: false }, pickable: false,
     });
     this.layers.routesApprox = new PathLayer({
       id: 'routesApprox', data: approx, getPath: (d) => d.path,
-      getColor: [78, 96, 124, 70], getWidth: 0.8, widthUnits: 'pixels', widthMinPixels: 0.5,
+      getColor: pal.routeApprox, getWidth: 0.8, widthUnits: 'pixels', widthMinPixels: 0.5,
       parameters: { depthTest: false }, pickable: false,
     });
     this._sync();
@@ -131,6 +207,14 @@ export class Renderer {
 
   setStations(payload) {
     this._stations = payload.stations || [];
+    this._buildStations();
+    this._lastLabelZoom = -99;
+    this._refreshLabels();
+    this._sync();
+  }
+
+  _buildStations() {
+    const pal = this.pal;
     const radius = (cat) => (cat === 1 ? 3.4 : cat === 2 ? 2.4 : 1.6);
     this.layers.stations = new ScatterplotLayer({
       id: 'stations',
@@ -142,14 +226,11 @@ export class Renderer {
       stroked: true,
       lineWidthUnits: 'pixels',
       getLineWidth: 1,
-      getLineColor: [180, 200, 225, 150],
-      getFillColor: [14, 20, 32, 220],
+      getLineColor: pal.stationLine,
+      getFillColor: pal.stationFill,
       parameters: { depthTest: false },
       pickable: false,
     });
-    this._lastLabelZoom = -99;
-    this._refreshLabels();
-    this._sync();
   }
 
   // Show more labels as you zoom in, and declutter so labels never overprint:
@@ -187,10 +268,10 @@ export class Renderer {
       }
       if (ok) kept.push(s);
     }
-    const data = kept;
+    const pal = this.pal;
     this.layers.labels = new TextLayer({
       id: 'labels',
-      data,
+      data: kept,
       characterSet: 'auto',
       getPosition: (d) => [d.lon, d.lat],
       // Zoomed out: trim the ubiquitous " Hbf" to a clean city name. Zoomed in:
@@ -198,18 +279,19 @@ export class Renderer {
       getText: (d) => (detail ? (d.name || '') : (d.name || '').replace(/\s+Hbf$/, '')),
       getSize: (d) => (d.cat === 1 ? 12.5 : d.cat === 2 ? 11 : 10),
       sizeUnits: 'pixels',
-      getColor: [206, 219, 236, 235],
+      getColor: pal.label,
       getTextAnchor: 'start',
       getAlignmentBaseline: 'center',
       getPixelOffset: (d) => [radiusOffset(d.cat), 0],
       fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       fontWeight: 600,
       outlineWidth: 2.5,
-      outlineColor: [4, 7, 14, 255],
+      outlineColor: pal.labelOutline,
       fontSettings: { sdf: true },
       background: false,
       parameters: { depthTest: false },
       pickable: false,
+      updateTriggers: { getText: detail, getColor: this.theme },
     });
     this._sync();
   }
@@ -218,6 +300,12 @@ export class Renderer {
   setTrains(positions, colors, radii, count, renderList) {
     this._renderList = renderList;
     this._frame++;
+    this._trainProps = { positions, colors, radii, count };
+    this._buildTrains();
+  }
+
+  _buildTrains() {
+    const { positions, colors, radii, count } = this._trainProps;
     this.layers.trains = new ScatterplotLayer({
       id: 'trains',
       data: {
@@ -229,9 +317,16 @@ export class Renderer {
         },
       },
       radiusUnits: 'pixels',
-      radiusMinPixels: 2,
+      radiusScale: this._radiusScale,
+      radiusMinPixels: 1.5,
       radiusMaxPixels: 9,
-      stroked: false,
+      // A thin background-coloured ring separates overlapping dots in dense hubs.
+      stroked: true,
+      lineWidthUnits: 'pixels',
+      getLineWidth: 0.8,
+      lineWidthMinPixels: 0.5,
+      lineWidthMaxPixels: 1.2,
+      getLineColor: this.pal.dotStroke,
       pickable: true,
       parameters: { depthTest: false },
       updateTriggers: { getPosition: this._frame, getFillColor: this._frame, getRadius: this._frame },
@@ -252,7 +347,7 @@ export class Renderer {
     this.layers.marker = markerPos
       ? new ScatterplotLayer({
           id: 'marker', data: [{ p: markerPos }], getPosition: (d) => d.p, getRadius: 7,
-          radiusUnits: 'pixels', stroked: true, getLineColor: [255, 255, 255, 255], getLineWidth: 2,
+          radiusUnits: 'pixels', stroked: true, getLineColor: this.pal.markerLine, getLineWidth: 2,
           lineWidthUnits: 'pixels', getFillColor: color ? [...color, 70] : [120, 200, 255, 70],
           parameters: { depthTest: false }, pickable: false,
         })
