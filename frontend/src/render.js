@@ -16,6 +16,10 @@ const STYLE = {
   layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#070b13' } }],
 };
 
+// Zoom at which station labels switch from plain city names ("Berlin") to full
+// station names ("Berlin Hbf"). Roughly city level — tune to taste.
+const LABEL_DETAIL_ZOOM = 7.5;
+
 // Network line styling. Electrified lines read brighter/cooler; width scales with
 // max speed so the high-speed spine stands out.
 function netColor(el, spd) {
@@ -153,8 +157,14 @@ export class Renderer {
   _refreshLabels() {
     if (!this._stations) return;
     const z = this.map.getZoom();
-    if (Math.abs(z - this._lastLabelZoom) < 0.35) return; // avoid rebuilding every zoom delta
+    // Level-of-detail labels: plain city names when zoomed out, full station names
+    // (e.g. "Berlin Hbf") once you zoom into city level.
+    const detail = z >= LABEL_DETAIL_ZOOM;
+    // Rebuild on a meaningful zoom delta OR when the city/station text bucket flips,
+    // so the wording switches crisply at the threshold instead of lagging.
+    if (Math.abs(z - this._lastLabelZoom) < 0.35 && detail === this._lastDetail) return;
     this._lastLabelZoom = z;
+    this._lastDetail = detail;
     const maxCat = z >= 7.6 ? 3 : z >= 6.3 ? 2 : 1;
     // Minimum separation in degrees, shrinking as you zoom in but never zero, so
     // dense city clusters (Frankfurt, Mainz) don't overprint at high zoom.
@@ -183,8 +193,9 @@ export class Renderer {
       data,
       characterSet: 'auto',
       getPosition: (d) => [d.lon, d.lat],
-      // Drop the ubiquitous " Hbf" suffix — it repeats on nearly every hub and just adds noise.
-      getText: (d) => (d.name || '').replace(/\s+Hbf$/, ''),
+      // Zoomed out: trim the ubiquitous " Hbf" to a clean city name. Zoomed in:
+      // keep the full station name so the actual station reads correctly.
+      getText: (d) => (detail ? (d.name || '') : (d.name || '').replace(/\s+Hbf$/, '')),
       getSize: (d) => (d.cat === 1 ? 12.5 : d.cat === 2 ? 11 : 10),
       sizeUnits: 'pixels',
       getColor: [206, 219, 236, 235],
