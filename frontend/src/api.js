@@ -3,18 +3,12 @@
 // VITE_API_BASE to the hosted backend's origin (e.g. https://sim-api.example.com).
 const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
 
-export async function fetchWindow(fromISO, toISO, types, signal) {
+export async function fetchWindow(fromISO, toISO, types) {
   const params = new URLSearchParams({ from: fromISO, to: toISO });
   if (types && types.length) params.set('types', types.join(','));
-  const res = await fetch(`${API_BASE}/api/window?${params}`, { signal });
+  const res = await fetch(`${API_BASE}/api/window?${params}`);
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
   return res.json();
-}
-
-// Lightweight liveness ping — keeps a scale-to-zero backend warm during an active
-// session so loads stay fast. Best-effort: failures are ignored by the caller.
-export async function pingHealth() {
-  await fetch(`${API_BASE}/api/health`, { cache: 'no-store' });
 }
 
 export async function fetchNetwork() {

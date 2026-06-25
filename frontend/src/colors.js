@@ -1,14 +1,16 @@
-// Delay -> colour. A perceptual ramp from teal (early/on-time) through yellow and
-// orange to deep red/magenta (very late). Returns [r,g,b] (0-255).
+// Delay -> colour. Ported from the webapp's delay ramp: green (on-time/early)
+// through amber to deep red (very late). Smoothly interpolated between the
+// webapp's stepped thresholds so the train dots and tracks read as a gradient.
+// Returns [r,g,b] (0-255).
 
 const STOPS = [
-  { d: -2, c: [80, 200, 255] }, // ahead of schedule
-  { d: 0, c: [80, 220, 160] }, // on time
-  { d: 3, c: [180, 230, 90] }, // slight
-  { d: 6, c: [250, 210, 70] }, // noticeable
-  { d: 11, c: [250, 150, 60] }, // late
-  { d: 20, c: [240, 85, 70] }, // very late
-  { d: 40, c: [220, 50, 120] }, // severe
+  { d: -3, c: [46, 170, 110] }, // ahead of schedule (brighter green)
+  { d: 1, c: [31, 157, 85] },   // on time            #1f9d55
+  { d: 2, c: [123, 182, 98] },  // very slight         #7bb662
+  { d: 3, c: [227, 181, 5] },   // slight              #e3b505
+  { d: 5, c: [240, 140, 0] },   // noticeable          #f08c00
+  { d: 8, c: [232, 89, 12] },   // late                #e8590c
+  { d: 12, c: [201, 42, 42] },  // very late           #c92a2a
 ];
 
 function lerp(a, b, t) {
