@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+
+# local data copy + generated caches
+data/
+backend/cache/
+.env
+.env.local
+
+# local agent config
+.claude/
+
+# editor
+.vscode/

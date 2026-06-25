@@ -1,0 +1,13 @@
+{
+  "name": "transit-sim-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "build:network": "node scripts/build-network.js"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "1.5.4-r.1"
+  }
+}

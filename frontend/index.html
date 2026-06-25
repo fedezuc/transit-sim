@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Deutsche Bahn — Train Replay</title>
+  </head>
+  <body>
+    <div id="map"></div>
+
+    <!-- Top-left: title + live HUD -->
+    <div id="hud" class="panel">
+      <div class="hud-head">
+        <span class="hud-dot"></span>
+        <span class="hud-title">DB Train Replay</span>
+      </div>
+      <div class="hud-clock" id="clock">—</div>
+      <div class="hud-date" id="clock-date">—</div>
+      <div class="hud-stats">
+        <div class="stat"><b id="count-active">0</b><span>active</span></div>
+        <div class="stat"><b id="count-delayed" class="late">0</b><span>delayed</span></div>
+        <div class="stat"><b id="count-punct" class="ok">—</b><span>on time</span></div>
+      </div>
+      <div class="hud-histwrap">
+        <div class="hist" id="hist"></div>
+        <div class="hist-axis"><span>delay distribution (min)</span></div>
+      </div>
+      <div id="status" class="status"></div>
+    </div>
+
+    <!-- Top-right: data selection + filters -->
+    <div id="controls" class="panel">
+      <div class="ctrl-section">
+        <div class="row">
+          <label>Date<input type="date" id="in-date" min="2025-11-01" max="2026-06-30" value="2026-01-15" /></label>
+          <label>Start<input type="time" id="in-time" value="07:00" /></label>
+        </div>
+        <div class="row">
+          <label class="grow">Window
+            <select id="in-dur">
+              <option value="30">30 minutes</option>
+              <option value="60" selected>1 hour</option>
+              <option value="120">2 hours</option>
+              <option value="180">3 hours</option>
+            </select>
+          </label>
+          <button id="btn-load" class="primary">Load</button>
+        </div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-label">Train types</div>
+        <div class="types" id="type-filters">
+          <label><input type="checkbox" value="long_distance" checked /><span class="sw t-ld"></span>Long-distance</label>
+          <label><input type="checkbox" value="regional" checked /><span class="sw t-re"></span>Regional</label>
+          <label><input type="checkbox" value="suburban" checked /><span class="sw t-sb"></span>S-Bahn</label>
+          <label><input type="checkbox" value="other" checked /><span class="sw t-ot"></span>Other</label>
+        </div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-label">Delay</div>
+        <div class="legend" id="legend"></div>
+      </div>
+    </div>
+
+    <!-- Bottom: transport controls -->
+    <div id="transport" class="panel">
+      <button id="btn-play" class="play" title="Play / Pause (Space)">▶</button>
+      <div class="scrubwrap">
+        <input type="range" id="scrub" min="0" max="3600" value="0" step="1" />
+        <div class="ticks" id="ticks"></div>
+      </div>
+      <div class="speed">
+        <span>speed</span>
+        <select id="in-speed">
+          <option value="30">30×</option>
+          <option value="60" selected>60×</option>
+          <option value="120">120×</option>
+          <option value="300">300×</option>
+          <option value="600">600×</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Hover tooltip -->
+    <div id="tooltip" class="hidden"></div>
+
+    <!-- Click-to-inspect train detail -->
+    <div id="detail" class="panel hidden">
+      <button id="detail-close" class="close">×</button>
+      <div id="detail-body"></div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

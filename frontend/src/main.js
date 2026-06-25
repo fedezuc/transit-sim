@@ -1,0 +1,284 @@
+import './style.css';
+import { Sim } from './sim.js';
+import { Renderer } from './render.js';
+import { fetchWindow, fetchNetwork, fetchStations, fetchRun } from './api.js';
+import { buildLegend, renderDetail, buildHistogram, updateHistogram } from './ui.js';
+import { berlinToUTC, fmtBerlinClock, fmtBerlinDate } from './timez.js';
+import { delayColor, delayCss } from './colors.js';
+
+// --- DOM ---------------------------------------------------------------------
+const $ = (id) => document.getElementById(id);
+const els = {
+  date: $('in-date'), time: $('in-time'), dur: $('in-dur'), load: $('btn-load'),
+  play: $('btn-play'), scrub: $('scrub'), speed: $('in-speed'),
+  clock: $('clock'), clockDate: $('clock-date'), active: $('count-active'),
+  delayed: $('count-delayed'), punct: $('count-punct'), hist: $('hist'),
+  status: $('status'), typeWrap: $('type-filters'), tooltip: $('tooltip'),
+  ticks: $('ticks'), detail: $('detail'), detailBody: $('detail-body'), detailClose: $('detail-close'),
+};
+buildLegend($('legend'));
+buildHistogram(els.hist);
+
+// --- State -------------------------------------------------------------------
+const sim = new Sim();
+let renderer;
+let clock = 0; // sim seconds since window start
+let dur = 3600;
+let playing = false;
+let speed = 60; // sim seconds per real second
+let lastTs = null;
+let enabledTypes = readTypes();
+let selected = null; // { train, run }
+let lastPanel = 0;
+const scratch = [0, 0];
+
+// --- Window selection --------------------------------------------------------
+function readWindow() {
+  const [Y, Mo, D] = els.date.value.split('-').map(Number);
+  const [H, Mi] = els.time.value.split(':').map(Number);
+  const start = berlinToUTC(Y, Mo, D, H, Mi);
+  const end = new Date(start.getTime() + Number(els.dur.value) * 60000);
+  return { fromISO: start.toISOString(), toISO: end.toISOString() };
+}
+function readTypes() {
+  const set = new Set();
+  els.typeWrap.querySelectorAll('input[type=checkbox]').forEach((c) => c.checked && set.add(c.value));
+  return set;
+}
+
+function setStatus(msg, isErr = false) {
+  els.status.textContent = msg;
+  els.status.classList.toggle('err', isErr);
+}
+
+async function loadWindow() {
+  const { fromISO, toISO } = readWindow();
+  setStatus('loading window…');
+  els.load.disabled = true;
+  playing = false;
+  setPlayIcon();
+  try {
+    const t = performance.now();
+    const data = await fetchWindow(fromISO, toISO, null); // fetch all; filter client-side
+    sim.load(data);
+    dur = data.window.dur;
+    clock = 0;
+    els.scrub.max = dur;
+    els.scrub.value = 0;
+    renderer.setRoutes(data.legs); // the exact rails the active trains run on
+    buildTicks();
+    clearSelection();
+    setStatus(`${data.stats.active} trains · ${data.stats.legs} legs · ${(performance.now() - t) | 0}ms`);
+    renderFrame();
+  } catch (e) {
+    setStatus('error: ' + e.message, true);
+  } finally {
+    els.load.disabled = false;
+  }
+}
+
+// --- Frame -------------------------------------------------------------------
+function renderFrame() {
+  if (!sim.data) return;
+  const { count, delayed, punctual, buckets } = sim.frame(clock, enabledTypes);
+  renderer.setTrains(sim.positions, sim.colors, count, sim.renderList);
+  const nowEpoch = sim.t0Epoch + clock;
+  els.clock.textContent = fmtBerlinClock(nowEpoch);
+  els.clockDate.textContent = fmtBerlinDate(nowEpoch);
+  els.active.textContent = count.toLocaleString('en-US');
+  els.delayed.textContent = delayed.toLocaleString('en-US');
+  els.punct.textContent = count ? `${Math.round((100 * punctual) / count)}%` : '—';
+  updateHistogram(els.hist, buckets);
+  if (selected) updateSelected(nowEpoch);
+}
+
+// Hour/half-hour tick marks under the scrubber for time orientation.
+function buildTicks() {
+  if (!els.ticks) return;
+  const t0 = sim.t0Epoch;
+  els.ticks.innerHTML = '';
+  // First tick at the next round 15-min boundary; step by 15/30/60 min by window length.
+  const stepMin = dur <= 3600 ? 15 : dur <= 7200 ? 30 : 60;
+  const step = stepMin * 60;
+  const first = Math.ceil(t0 / step) * step;
+  for (let e = first; e <= t0 + dur; e += step) {
+    const rel = e - t0;
+    const tick = document.createElement('span');
+    tick.className = 'tick';
+    tick.style.left = `${(rel / dur) * 100}%`;
+    tick.textContent = fmtBerlinClock(e).slice(0, 5);
+    els.ticks.appendChild(tick);
+  }
+}
+
+let tipRaf = 0;
+function showTooltip(train, info) {
+  if (!train || !info) {
+    els.tooltip.classList.add('hidden');
+    return;
+  }
+  if (tipRaf) return; // throttle to one update per frame
+  tipRaf = requestAnimationFrame(() => {
+    tipRaf = 0;
+    const d = train._delay;
+    const dl = d == null ? '' : d <= 0 ? 'on time' : `+${d} min`;
+    els.tooltip.innerHTML =
+      `<b>${train.nm || train.k}</b>` +
+      `<span class="tip-route">${train.o || '?'} → ${train.d || '?'}</span>` +
+      `<span class="tip-delay" style="color:${delayCss(d)}">${dl}</span>`;
+    els.tooltip.style.left = `${info.x + 14}px`;
+    els.tooltip.style.top = `${info.y + 14}px`;
+    els.tooltip.classList.remove('hidden');
+  });
+}
+
+function tick(ts) {
+  if (playing && sim.data) {
+    if (lastTs != null) {
+      clock = Math.min(dur, clock + ((ts - lastTs) / 1000) * speed);
+      els.scrub.value = clock;
+      renderFrame();
+      if (clock >= dur) {
+        playing = false;
+        setPlayIcon();
+      }
+    }
+  }
+  lastTs = ts;
+  requestAnimationFrame(tick);
+}
+
+// --- Selection / detail ------------------------------------------------------
+async function selectTrain(train) {
+  if (!train) return clearSelection();
+  selected = { train, run: null, route: buildRoute(train), color: delayColor(train._delay || 0) };
+  els.detail.classList.remove('hidden');
+  els.detailBody.innerHTML = `<div class="d-name">${train.nm || train.k}</div><div class="d-route">loading…</div>`;
+  updateSelected(sim.t0Epoch + clock);
+  const [tt, ...rest] = train.k.split('|');
+  const w = sim.data && sim.data.window;
+  try {
+    const run = await fetchRun(tt, rest.join('|'), w ? { from: w.t0_iso, to: w.t1_iso } : null);
+    if (selected && selected.train === train) {
+      selected.run = run;
+      lastPanel = 0;
+      updateSelected(sim.t0Epoch + clock);
+    }
+  } catch (e) {
+    /* keep the lightweight header if detail fetch fails */
+  }
+}
+
+function buildRoute(tr) {
+  const pts = [];
+  let last = null;
+  const push = (x, y) => {
+    if (!last || x !== last[0] || y !== last[1]) {
+      last = [x, y];
+      pts.push(last);
+    }
+  };
+  for (const s of tr.seg) {
+    if (s[0] === 1) {
+      const c = sim.data.legs[s[3]];
+      for (let i = 0; i < c.length; i += 2) push(c[i], c[i + 1]);
+    } else {
+      const r = s[3];
+      push(tr.pts[r * 2], tr.pts[r * 2 + 1]);
+    }
+  }
+  return pts;
+}
+
+function updateSelected(nowEpoch) {
+  if (!selected) return;
+  const tr = selected.train;
+  const inWindow = clock >= tr.t0 && clock <= tr.t1;
+  let marker = null;
+  let liveDelay = null;
+  if (inWindow) {
+    // Use locate()'s own return — tr._delay is only refreshed for trains that
+    // pass the type filter, so a filtered-out selection would otherwise freeze.
+    liveDelay = sim.locate(tr, clock, scratch);
+    marker = [scratch[0], scratch[1]];
+    selected.color = delayColor(liveDelay ?? 0);
+  }
+  renderer.setSelected(selected.route, marker, selected.color);
+  // Refresh the timeline panel at most ~3x/s during playback.
+  if (selected.run) {
+    const now = performance.now();
+    if (now - lastPanel > 333 || !playing) {
+      lastPanel = now;
+      renderDetail(els.detailBody, selected.run, nowEpoch, inWindow ? liveDelay : selected.run.header?.final_delay_min);
+    }
+  }
+}
+
+function clearSelection() {
+  selected = null;
+  els.detail.classList.add('hidden');
+  if (renderer) renderer.setSelected(null, null, null);
+}
+
+// --- Transport ---------------------------------------------------------------
+function setPlayIcon() {
+  els.play.textContent = playing ? '❚❚' : '▶';
+}
+function togglePlay() {
+  if (!sim.data) return;
+  if (clock >= dur) clock = 0;
+  playing = !playing;
+  lastTs = null;
+  setPlayIcon();
+}
+
+// --- Wiring ------------------------------------------------------------------
+els.load.addEventListener('click', loadWindow);
+els.play.addEventListener('click', togglePlay);
+els.scrub.addEventListener('input', () => {
+  clock = Number(els.scrub.value);
+  renderFrame();
+});
+els.speed.addEventListener('change', () => (speed = Number(els.speed.value)));
+els.typeWrap.addEventListener('change', () => {
+  enabledTypes = readTypes();
+  renderFrame();
+});
+els.detailClose.addEventListener('click', clearSelection);
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && sim.data) {
+    e.preventDefault();
+    togglePlay();
+  }
+});
+
+// --- Boot --------------------------------------------------------------------
+renderer = new Renderer('map', {
+  onPick: (train) => selectTrain(train),
+  onHover: (train, info) => showTooltip(train, info),
+});
+
+// Dev-only hook so the picking/detail flow can be exercised programmatically
+// (deck.gl picks happen on the WebGL canvas, not on a selectable DOM element).
+if (import.meta.env.DEV) {
+  window.__app = {
+    get sim() { return sim; },
+    get selected() { return selected; },
+    get map() { return renderer.map; },
+    pickFirstActive: () => {
+      const tr = sim.renderList && sim.renderList[0];
+      if (tr) selectTrain(tr);
+      return tr ? tr.k : null;
+    },
+  };
+}
+// Load data immediately — do NOT gate on the map's 'load' event. deck.gl's
+// overlay renders the layers whenever the map becomes ready, and a backgrounded
+// tab can defer 'load' indefinitely, which would otherwise stall the whole app.
+(async () => {
+  // Base layers (network + station hubs) load in parallel and don't block the window.
+  fetchNetwork().then((net) => renderer.setNetwork(net)).catch((e) => setStatus('network load failed: ' + e.message, true));
+  fetchStations().then((st) => renderer.setStations(st)).catch(() => {});
+  await loadWindow(); // auto-load the default window so there's motion on first paint
+})();
+requestAnimationFrame(tick);
