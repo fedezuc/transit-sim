@@ -6,8 +6,9 @@
 import http from 'node:http';
 import zlib from 'node:zlib';
 import { URL } from 'node:url';
-import { PORT, DATA_ROOT, MAX_WINDOW_HOURS, WINDOW_CACHE_SIZE, assertDataRoot } from './config.js';
+import { PORT, DATA_ROOT, MAX_WINDOW_HOURS, WINDOW_CACHE_SIZE, LEGS_FILE, assertDataRoot } from './config.js';
 import { getConn } from './db.js';
+import { loadPrecomputedLegs } from './geometry.js';
 import { buildWindow } from './window.js';
 import { getRun } from './run.js';
 import { getNetworkGz } from './network.js';
@@ -154,6 +155,12 @@ const server = http.createServer(async (req, res) => {
 // Warm the DuckDB connection (loads spatial) before accepting traffic.
 getConn()
   .then(() => {
+    try {
+      const n = loadPrecomputedLegs(LEGS_FILE);
+      if (n) console.log(`preloaded ${n.toLocaleString('en-US')} precomputed legs from ${LEGS_FILE}`);
+    } catch (e) {
+      console.warn(`[startup] could not load precomputed legs: ${e.message}`);
+    }
     server.listen(PORT, () => {
       console.log(`transit-sim backend on http://localhost:${PORT}`);
       console.log(`DATA_ROOT = ${DATA_ROOT}`);

@@ -16,6 +16,10 @@ const DEFAULT_DATA_ROOT = path.resolve(
 export const DATA_ROOT = path.resolve(process.env.DATA_ROOT || DEFAULT_DATA_ROOT);
 export const PORT = Number(process.env.PORT || 8000);
 
+// Precomputed leg-geometry dictionary (built by scripts/precompute-legs.mjs).
+// Preloaded at startup so requests do no spatial work. Optional.
+export const LEGS_FILE = process.env.LEGS_FILE || path.join(DATA_ROOT, 'legs', 'legs.json.gz');
+
 // Douglas–Peucker tolerance (degrees) used to simplify track polylines on the
 // server. ~0.0006° ≈ 45 m: trains still hug the rails at national zoom, payload
 // shrinks ~85%. Tune via SIMPLIFY_TOL.

@@ -12,16 +12,16 @@ export async function getConn() {
   const instance = await DuckDBInstance.create(':memory:');
   const conn = await instance.connect();
   // Spatial powers ST_Simplify / ST_LineMerge / ST_AsGeoJSON used to thin and
-  // serialise the track polylines. Use as many threads as the box allows.
+  // serialise the track polylines.
   await conn.run('INSTALL spatial; LOAD spatial;');
-  await conn.run(`PRAGMA threads=${Math.max(4, (await cpuCount()))}`);
+  // CRITICAL in containers: DuckDB otherwise sizes memory_limit to the HOST's RAM
+  // (ignoring the cgroup limit) and over-allocates → swapping. os.cpus() likewise
+  // reports host cores. Set both explicitly (override via env on small hosts).
+  const mem = process.env.DUCKDB_MEMORY_LIMIT || '2GB';
+  const threads = Number(process.env.DUCKDB_THREADS || 4);
+  await conn.run(`SET memory_limit='${mem}'; SET threads=${threads};`);
   _conn = conn;
   return conn;
-}
-
-async function cpuCount() {
-  const os = await import('node:os');
-  return os.cpus().length;
 }
 
 // Convenience: run a query and return plain JS row objects. DuckDB returns

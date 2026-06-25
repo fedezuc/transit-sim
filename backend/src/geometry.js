@@ -10,11 +10,36 @@
 // db_pair_paths straight-line, then a straight line between station coords.
 //
 // Resolved legs are cached process-wide (geometry is window-independent).
+import fs from 'node:fs';
+import zlib from 'node:zlib';
 import { query, P } from './db.js';
 import { SIMPLIFY_TOL } from './config.js';
 
 const legCache = new Map(); // "from|to" -> [lon,lat,...] | null
 const LEG_CACHE_MAX = 400_000;
+
+// Preload precomputed leg geometries (built offline by scripts/precompute-legs.mjs)
+// into the cache, so window requests do NO spatial work — keeps hosted cold queries
+// fast. Returns the number of legs loaded (0 if the file is absent).
+export function loadPrecomputedLegs(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return 0;
+  const obj = JSON.parse(zlib.gunzipSync(fs.readFileSync(filePath)).toString());
+  let n = 0;
+  for (const k in obj) {
+    legCache.set(k, obj[k]);
+    n++;
+  }
+  return n;
+}
+
+// Serialize the currently-cached legs to a gzipped JSON dictionary (used by the
+// precompute script after resolving every operated pair).
+export function dumpLegCache(filePath) {
+  const obj = {};
+  for (const [k, v] of legCache) obj[k] = v;
+  fs.writeFileSync(filePath, zlib.gzipSync(Buffer.from(JSON.stringify(obj))));
+  return Object.keys(obj).length;
+}
 const SNAP_TOL = 0.02; // ~1.5 km: snap an end onto its station, else add a connector
 
 function sqDist(ax, ay, bx, by) {

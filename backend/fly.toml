@@ -11,6 +11,10 @@ primary_region = "fra"
 [env]
   PORT = "8000"
   DATA_ROOT = "/data"
+  # Container-aware DuckDB limits (machine is shared-cpu-4x / 4GB). Leaves room for
+  # Node (preloaded legs) + the OS page cache that keeps the Parquet hot.
+  DUCKDB_MEMORY_LIMIT = "2GB"
+  DUCKDB_THREADS = "4"
 
 [[mounts]]
   source = "simdata"
@@ -30,5 +34,8 @@ primary_region = "fra"
     path = "/api/health"
 
 [[vm]]
-  size = "shared-cpu-2x"
-  memory = "2gb"
+  # Dedicated CPUs: the Parquet decompression/join is CPU-bound and gets badly
+  # throttled on shared-cpu (queries spike to 30s+). performance-2x is consistent
+  # (~3.5s warm). Scale-to-zero keeps idle cost ~nil.
+  size = "performance-2x"
+  memory = "4gb"
