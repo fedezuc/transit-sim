@@ -5,8 +5,13 @@
 //   GET /api/run/:traffic_type/:run_id        -> one run's full timeline
 import http from 'node:http';
 import zlib from 'node:zlib';
+import fs from 'node:fs';
+import path from 'node:path';
 import { URL } from 'node:url';
-import { PORT, DATA_ROOT, MAX_WINDOW_HOURS, WINDOW_CACHE_SIZE, LEGS_FILE, assertDataRoot } from './config.js';
+import {
+  PORT, DATA_ROOT, MAX_WINDOW_HOURS, WINDOW_CACHE_SIZE, LEGS_FILE,
+  CACHE_DIR, PREWARM_WINDOWS, assertDataRoot,
+} from './config.js';
 import { getConn } from './db.js';
 import { loadPrecomputedLegs } from './geometry.js';
 import { buildWindow } from './window.js';
@@ -38,6 +43,70 @@ function cacheGet(k) {
 function cacheSet(k, v) {
   windowCache.set(k, v);
   while (windowCache.size > WINDOW_CACHE_SIZE) windowCache.delete(windowCache.keys().next().value);
+}
+
+// Cache key for a normalised window. Shared by the request handler and the boot
+// prewarm so both address the exact same entry.
+function windowCacheKey(t0Iso, t1Iso, types) {
+  return `${t0Iso}|${t1Iso}|${types && types.length ? types.slice().sort().join(',') : 'all:'}`;
+}
+
+// Gzipped window payload for a normalised window: cache hit, or a single shared
+// build. Concurrent callers for the same key (including the boot prewarm and a
+// live request) dedupe onto one buildWindow() via windowInflight.
+async function getWindowGz(t0Iso, t1Iso, types) {
+  const key = windowCacheKey(t0Iso, t1Iso, types);
+  const cached = cacheGet(key);
+  if (cached) return cached;
+  let inflight = windowInflight.get(key);
+  if (!inflight) {
+    inflight = (async () => {
+      const t = Date.now();
+      const payload = await buildWindow(t0Iso, t1Iso, types);
+      payload.stats.build_ms = Date.now() - t;
+      const buf = zlib.gzipSync(Buffer.from(JSON.stringify(payload)), { level: 6 });
+      cacheSet(key, buf);
+      console.log(
+        `window ${t0Iso}..${t1Iso} types=${types || 'all'} -> ${payload.stats.active} trains, ` +
+          `${payload.stats.legs} legs in ${payload.stats.build_ms}ms (${(buf.length / 1e6).toFixed(2)}MB gz)`,
+      );
+      return buf;
+    })().finally(() => windowInflight.delete(key));
+    windowInflight.set(key, inflight);
+  }
+  return inflight;
+}
+
+// Pre-build configured windows into the cache at boot and persist each to disk, so
+// a restart reloads instantly and the first visitor gets a cache hit instead of
+// paying the cold build. Runs in the background once the server is listening;
+// shares buildWindow() with any concurrent live request via getWindowGz().
+function prewarmFile(key) {
+  const safe = key.replace(/[^0-9A-Za-z]+/g, '_').replace(/^_+|_+$/g, '');
+  return path.join(CACHE_DIR, `window-${safe}.gz`);
+}
+async function prewarmWindows() {
+  for (const w of PREWARM_WINDOWS) {
+    try {
+      const t0Iso = new Date(new Date(w.from).getTime()).toISOString();
+      const t1Iso = new Date(new Date(w.to).getTime()).toISOString();
+      const types = w.types && w.types.length ? w.types : null;
+      const key = windowCacheKey(t0Iso, t1Iso, types);
+      if (cacheGet(key)) continue; // a live request already warmed it
+      const file = prewarmFile(key);
+      if (fs.existsSync(file)) {
+        cacheSet(key, fs.readFileSync(file));
+        console.log(`prewarm: loaded ${path.basename(file)} from disk`);
+        continue;
+      }
+      const gz = await getWindowGz(t0Iso, t1Iso, types);
+      fs.mkdirSync(CACHE_DIR, { recursive: true });
+      fs.writeFileSync(file, gz);
+      console.log(`prewarm: cached + persisted ${path.basename(file)} (${(gz.length / 1e6).toFixed(2)}MB)`);
+    } catch (e) {
+      console.warn(`prewarm failed for ${JSON.stringify(w)}: ${e.message}`);
+    }
+  }
 }
 
 function send(res, status, body, headers = {}) {
@@ -106,29 +175,7 @@ const server = http.createServer(async (req, res) => {
 
       const t0Iso = new Date(t0ms).toISOString();
       const t1Iso = new Date(t1ms).toISOString();
-      const key = `${t0Iso}|${t1Iso}|${types && types.length ? types.slice().sort().join(',') : 'all:'}`;
-
-      let gz = cacheGet(key);
-      if (!gz) {
-        // Dedupe concurrent cold builds for the same key onto one promise.
-        let inflight = windowInflight.get(key);
-        if (!inflight) {
-          inflight = (async () => {
-            const t = Date.now();
-            const payload = await buildWindow(t0Iso, t1Iso, types);
-            payload.stats.build_ms = Date.now() - t;
-            const buf = zlib.gzipSync(Buffer.from(JSON.stringify(payload)), { level: 6 });
-            cacheSet(key, buf);
-            console.log(
-              `window ${from}..${to} types=${types || 'all'} -> ${payload.stats.active} trains, ` +
-                `${payload.stats.legs} legs in ${payload.stats.build_ms}ms (${(buf.length / 1e6).toFixed(2)}MB gz)`,
-            );
-            return buf;
-          })().finally(() => windowInflight.delete(key));
-          windowInflight.set(key, inflight);
-        }
-        gz = await inflight;
-      }
+      const gz = await getWindowGz(t0Iso, t1Iso, types);
       return sendGz(res, gz);
     }
 
@@ -164,6 +211,9 @@ getConn()
     server.listen(PORT, () => {
       console.log(`transit-sim backend on http://localhost:${PORT}`);
       console.log(`DATA_ROOT = ${DATA_ROOT}`);
+      // Warm the cache in the background — don't block accepting traffic. A request
+      // for a prewarm window that arrives mid-build dedupes onto the same work.
+      if (PREWARM_WINDOWS.length) prewarmWindows().catch((e) => console.warn(`prewarm error: ${e.message}`));
     });
   })
   .catch((err) => {
