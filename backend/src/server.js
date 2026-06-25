@@ -13,7 +13,14 @@ import { getRun } from './run.js';
 import { getNetworkGz } from './network.js';
 import { getStations } from './stations.js';
 
-assertDataRoot();
+// Warn (don't exit) if the data isn't present yet: on a fresh deploy the volume
+// may be populated AFTER the container boots. /api/health stays up regardless;
+// data endpoints return errors until the Parquet is in place.
+try {
+  assertDataRoot();
+} catch (err) {
+  console.warn(`[startup] ${err.message}`);
+}
 
 const TRAFFIC_TYPES = new Set(['long_distance', 'regional', 'suburban', 'other']);
 
