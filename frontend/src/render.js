@@ -11,6 +11,9 @@ import { ScatterplotLayer, PathLayer, TextLayer } from '@deck.gl/layers';
 // station names ("Berlin Hbf"). Roughly city level — tune to taste.
 const LABEL_DETAIL_ZOOM = 7.5;
 
+// Rail-network extent, used to frame the map on load.
+const GERMANY_BBOX = [[5.7, 47.1], [15.3, 55.3]];
+
 // Per-theme map palette. The page background itself is CSS (var(--bg) on #map),
 // so the transparent map canvas always shows the right colour. Train-dot colours
 // come from the delay ramp (colors.js) and read on both, so they're not themed.
@@ -87,14 +90,21 @@ export class Renderer {
         glyphs: 'https://localhost/{fontstack}/{range}.pbf', // satisfies the validator; never fetched
         layers: [],
       },
-      center: [10.3, 51.1],
-      zoom: 5.4,
-      minZoom: 4,
+      center: [10.45, 51.15],
+      zoom: 5.3,
+      minZoom: 4.6,
       maxZoom: 14,
+      // Keep the camera on Germany — a generously padded national bbox so the
+      // network can't be panned off-screen or zoomed out into empty space. Kept
+      // loose enough that framing the country never forces a crop.
+      maxBounds: [[-1.0, 44.5], [22.0, 57.5]],
       attributionControl: false,
       dragRotate: false,
     });
     this.map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+    // Frame the rail network to the viewport regardless of window size (robust on
+    // short or tall screens). Synchronous so it doesn't wait on the deferred 'load'.
+    this.map.fitBounds(GERMANY_BBOX, { padding: { top: 28, bottom: 66, left: 24, right: 24 }, duration: 0 });
     this.overlay = new MapboxOverlay({
       // Interleaved: deck draws into MapLibre's own GL canvas (one canvas), so the
       // layers composite directly over the background colour. A separate overlay
