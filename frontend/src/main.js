@@ -233,12 +233,21 @@ async function selectTrain(train) {
     const run = await fetchRun(tt, rest.join('|'), w ? { from: w.t0_iso, to: w.t1_iso } : null);
     if (selected && selected.train === train) {
       selected.run = run;
+      // Upgrade to the run's full route — buildRoute() only covers in-window legs,
+      // so a journey mostly run before the window start would otherwise be partial.
+      if (run && run.route && run.route.length >= 4) selected.route = pairsFromFlat(run.route);
       lastPanel = 0;
       updateSelected(sim.t0Epoch + clock);
     }
   } catch (e) {
     /* keep the lightweight header if detail fetch fails */
   }
+}
+
+function pairsFromFlat(flat) {
+  const out = new Array(flat.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = [flat[i * 2], flat[i * 2 + 1]];
+  return out;
 }
 
 function buildRoute(tr) {
