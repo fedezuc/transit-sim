@@ -1,7 +1,7 @@
 import './style.css';
 import { Sim } from './sim.js';
 import { Renderer } from './render.js';
-import { fetchWindow, fetchNetwork, fetchStations, fetchRun } from './api.js';
+import { fetchWindow, fetchNetwork, fetchStations, fetchRun, pingHealth } from './api.js';
 import { buildLegend, renderDetail, buildHistogram, updateHistogram } from './ui.js';
 import { berlinToUTC, fmtBerlinClock, fmtBerlinDate } from './timez.js';
 import { delayColor, delayCss } from './colors.js';
@@ -9,7 +9,7 @@ import { delayColor, delayCss } from './colors.js';
 // --- DOM ---------------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
 const els = {
-  date: $('in-date'), time: $('in-time'), dur: $('in-dur'), load: $('btn-load'),
+  date: $('in-date'), time: $('in-time'), dur: $('in-dur'), ctrlStatus: $('ctrl-status'),
   play: $('btn-play'), scrub: $('scrub'), speed: $('in-speed'),
   clock: $('clock'), clockDate: $('clock-date'), active: $('count-active'),
   delayed: $('count-delayed'), punct: $('count-punct'), hist: $('hist'),
@@ -78,15 +78,54 @@ function paintScrub() {
   els.scrub.style.setProperty('--p', `${dur ? (Number(els.scrub.value) / dur) * 100 : 0}%`);
 }
 
+// Inline load feedback in the controls panel (replaces the old Load button).
+function setLoading(state, msg) {
+  // Mirror the load on the play button so it's visible at the centre of attention.
+  const busy = state === 'loading' || state === 'waking';
+  els.play.classList.toggle('loading', busy);
+  els.play.disabled = busy;
+  const el = els.ctrlStatus;
+  if (!el) return;
+  if (!state) {
+    el.hidden = true;
+    el.classList.remove('err');
+    return;
+  }
+  el.hidden = false;
+  el.classList.toggle('err', state === 'error');
+  el.querySelector('.ctrl-status-txt').textContent =
+    state === 'waking' ? 'Waking the server (cold start)…'
+      : state === 'error' ? (msg || 'Load failed')
+        : 'Loading…';
+}
+
+let loadTimer = 0;
+let loadController = null;
+
+// Debounced auto-load: spinning the date/time/window inputs coalesces into one load.
+function scheduleLoad() {
+  if (!els.date.value || !els.time.value) return; // ignore mid-edit invalid values
+  setLoading('loading'); // immediate feedback while the debounce settles
+  clearTimeout(loadTimer);
+  loadTimer = setTimeout(loadWindow, 400);
+}
+
 async function loadWindow() {
+  clearTimeout(loadTimer);
+  if (!els.date.value || !els.time.value) return setLoading(null);
   const { fromISO, toISO } = readWindow();
-  setStatus('loading window…');
-  els.load.disabled = true;
+  if (loadController) loadController.abort(); // supersede any in-flight load
+  loadController = new AbortController();
+  const { signal } = loadController;
   playing = false;
   setPlayIcon();
+  setLoading('loading');
+  // A slow load is almost always a cold-started (scaled-to-zero) backend — say so.
+  const wakeTimer = setTimeout(() => setLoading('waking'), 2500);
   try {
     const t = performance.now();
-    const data = await fetchWindow(fromISO, toISO, null); // fetch all; filter client-side
+    const data = await fetchWindow(fromISO, toISO, null, signal); // fetch all; filter client-side
+    // The previous frame stays on screen until here — no blanking between loads.
     sim.load(data);
     dur = data.window.dur;
     clock = 0;
@@ -99,11 +138,13 @@ async function loadWindow() {
     const n = (x) => Number(x).toLocaleString('en-US');
     const base = `${n(data.stats.active)} trains · ${n(data.stats.legs)} legs`;
     setStatus(import.meta.env.DEV ? `${base} · ${(performance.now() - t) | 0}ms` : base);
+    setLoading(null);
     renderFrame();
   } catch (e) {
-    setStatus('error: ' + e.message, true);
+    if (e.name === 'AbortError') return; // superseded by a newer load — keep its state
+    setLoading('error', e.message);
   } finally {
-    els.load.disabled = false;
+    clearTimeout(wakeTimer);
   }
 }
 
@@ -264,7 +305,8 @@ function togglePlay() {
 }
 
 // --- Wiring ------------------------------------------------------------------
-els.load.addEventListener('click', loadWindow);
+// Auto-load when the window selection changes (no Load button).
+[els.date, els.time, els.dur].forEach((el) => el.addEventListener('change', scheduleLoad));
 els.play.addEventListener('click', togglePlay);
 els.scrub.addEventListener('input', () => {
   clock = Number(els.scrub.value);
@@ -316,3 +358,17 @@ if (import.meta.env.DEV) {
   await loadWindow(); // auto-load the default window so there's motion on first paint
 })();
 requestAnimationFrame(tick);
+
+// --- Keep-alive --------------------------------------------------------------
+// Hold a scale-to-zero backend warm during active use so loads stay fast, but let
+// it sleep when the tab is hidden or the user has gone idle (keeps idle cost ~nil).
+const KEEPALIVE_MS = 150000; // ping cadence, under Fly's idle auto-stop
+const ACTIVE_MS = 8 * 60000; // stop pinging this long after the last interaction
+let lastActivity = performance.now();
+const markActivity = () => { lastActivity = performance.now(); };
+['pointerdown', 'keydown', 'wheel'].forEach((ev) => window.addEventListener(ev, markActivity, { passive: true }));
+setInterval(() => {
+  if (document.visibilityState !== 'visible') return;
+  if (performance.now() - lastActivity > ACTIVE_MS) return;
+  pingHealth().catch(() => {});
+}, KEEPALIVE_MS);

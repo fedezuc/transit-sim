@@ -115,11 +115,6 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 #controls input:focus, #controls select:focus { outline: none; border-color: var(--accent-dim); }
 ::-webkit-calendar-picker-indicator { filter: invert(0.7); cursor: pointer; }
 :root[data-theme="light"] ::-webkit-calendar-picker-indicator { filter: none; }
-button.primary { background: var(--accent); color: var(--on-accent); border: none; border-radius: 8px;
-  padding: 8px 16px; font-weight: 700; cursor: pointer; font-size: 13px; white-space: nowrap; align-self: flex-end; height: 33px; }
-button.primary:hover { filter: brightness(1.08); }
-button.primary:active { transform: translateY(1px); }
-button.primary:disabled { opacity: 0.45; cursor: default; }
 
 /* Train-type filters: toggle chips. Scoped under #controls so they out-specify the
    generic `#controls label`/`#controls input` rules (ID selectors) above. */
@@ -139,13 +134,27 @@ button.primary:disabled { opacity: 0.45; cursor: default; }
 .legend .bar { display: flex; height: 9px; border-radius: 5px; overflow: hidden; flex: 1; margin: 0 8px; }
 .legend .bar i { flex: 1; }
 
+/* Inline load feedback (auto-load replaces the old Load button). */
+.ctrl-status { display: flex; align-items: center; gap: 8px; margin-top: 11px; font-size: 11.5px; color: var(--muted); }
+.ctrl-status[hidden] { display: none; }
+.ctrl-status.err { color: #ff7676; }
+.ctrl-status .spin { width: 12px; height: 12px; flex: none; border-radius: 50%;
+  border: 2px solid var(--border-strong); border-top-color: var(--accent); animation: spin 0.7s linear infinite; }
+.ctrl-status.err .spin { display: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
 /* ---------------- Transport (bottom-center) ---------------- */
 #transport { bottom: 18px; left: 50%; transform: translateX(-50%); width: min(780px, 92vw);
   display: flex; align-items: center; gap: 16px; padding: 12px 18px; }
-button.play { background: var(--accent); color: var(--on-accent); border: none; width: 42px; height: 42px;
+button.play { position: relative; background: var(--accent); color: var(--on-accent); border: none; width: 42px; height: 42px;
   border-radius: 50%; font-size: 15px; cursor: pointer; flex: none; display: grid; place-items: center; }
 button.play:hover { filter: brightness(1.08); }
 button.play:active { transform: scale(0.96); }
+/* While a window is loading, the play button itself shows a spinner. */
+button.play.loading { color: transparent; pointer-events: none; }
+button.play.loading::after { content: ''; position: absolute; top: 50%; left: 50%; width: 16px; height: 16px;
+  margin: -8px 0 0 -8px; border-radius: 50%; border: 2px solid var(--on-accent); border-top-color: transparent;
+  animation: spin 0.7s linear infinite; }
 .scrubwrap { flex: 1; position: relative; padding-bottom: 14px; }
 #scrub { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; margin: 7px 0;
   border-radius: 3px; cursor: pointer;
