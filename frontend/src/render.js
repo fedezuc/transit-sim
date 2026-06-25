@@ -183,7 +183,8 @@ export class Renderer {
       data,
       characterSet: 'auto',
       getPosition: (d) => [d.lon, d.lat],
-      getText: (d) => d.name,
+      // Drop the ubiquitous " Hbf" suffix — it repeats on nearly every hub and just adds noise.
+      getText: (d) => (d.name || '').replace(/\s+Hbf$/, ''),
       getSize: (d) => (d.cat === 1 ? 12.5 : d.cat === 2 ? 11 : 10),
       sizeUnits: 'pixels',
       getColor: [206, 219, 236, 235],
@@ -203,7 +204,7 @@ export class Renderer {
   }
 
   // Per-frame train heads (binary attributes for cheap re-upload).
-  setTrains(positions, colors, count, renderList) {
+  setTrains(positions, colors, radii, count, renderList) {
     this._renderList = renderList;
     this._frame++;
     this.layers.trains = new ScatterplotLayer({
@@ -213,16 +214,16 @@ export class Renderer {
         attributes: {
           getPosition: { value: positions.subarray(0, count * 2), size: 2 },
           getFillColor: { value: colors.subarray(0, count * 4), size: 4 },
+          getRadius: { value: radii.subarray(0, count), size: 1 },
         },
       },
       radiusUnits: 'pixels',
-      getRadius: 3,
       radiusMinPixels: 2,
-      radiusMaxPixels: 7,
+      radiusMaxPixels: 9,
       stroked: false,
       pickable: true,
       parameters: { depthTest: false },
-      updateTriggers: { getPosition: this._frame, getFillColor: this._frame },
+      updateTriggers: { getPosition: this._frame, getFillColor: this._frame, getRadius: this._frame },
     });
     this._sync();
   }

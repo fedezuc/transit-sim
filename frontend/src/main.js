@@ -51,6 +51,11 @@ function setStatus(msg, isErr = false) {
   els.status.classList.toggle('err', isErr);
 }
 
+// Paint the scrubber's filled portion (accent up to the playhead) via a CSS var.
+function paintScrub() {
+  els.scrub.style.setProperty('--p', `${dur ? (Number(els.scrub.value) / dur) * 100 : 0}%`);
+}
+
 async function loadWindow() {
   const { fromISO, toISO } = readWindow();
   setStatus('loading window…');
@@ -67,8 +72,11 @@ async function loadWindow() {
     els.scrub.value = 0;
     renderer.setRoutes(data.legs); // the exact rails the active trains run on
     buildTicks();
+    paintScrub();
     clearSelection();
-    setStatus(`${data.stats.active} trains · ${data.stats.legs} legs · ${(performance.now() - t) | 0}ms`);
+    const n = (x) => Number(x).toLocaleString('en-US');
+    const base = `${n(data.stats.active)} trains · ${n(data.stats.legs)} legs`;
+    setStatus(import.meta.env.DEV ? `${base} · ${(performance.now() - t) | 0}ms` : base);
     renderFrame();
   } catch (e) {
     setStatus('error: ' + e.message, true);
@@ -81,7 +89,7 @@ async function loadWindow() {
 function renderFrame() {
   if (!sim.data) return;
   const { count, delayed, punctual, buckets } = sim.frame(clock, enabledTypes);
-  renderer.setTrains(sim.positions, sim.colors, count, sim.renderList);
+  renderer.setTrains(sim.positions, sim.colors, sim.radii, count, sim.renderList);
   const nowEpoch = sim.t0Epoch + clock;
   els.clock.textContent = fmtBerlinClock(nowEpoch);
   els.clockDate.textContent = fmtBerlinDate(nowEpoch);
@@ -137,6 +145,7 @@ function tick(ts) {
     if (lastTs != null) {
       clock = Math.min(dur, clock + ((ts - lastTs) / 1000) * speed);
       els.scrub.value = clock;
+      paintScrub();
       renderFrame();
       if (clock >= dur) {
         playing = false;
@@ -237,6 +246,7 @@ els.load.addEventListener('click', loadWindow);
 els.play.addEventListener('click', togglePlay);
 els.scrub.addEventListener('input', () => {
   clock = Number(els.scrub.value);
+  paintScrub();
   renderFrame();
 });
 els.speed.addEventListener('change', () => (speed = Number(els.speed.value)));

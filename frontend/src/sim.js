@@ -71,6 +71,7 @@ export class Sim {
     const N = windowData.trains.length;
     this.positions = new Float32Array(Math.max(1, N) * 2);
     this.colors = new Uint8Array(Math.max(1, N) * 4);
+    this.radii = new Float32Array(Math.max(1, N));
     this.renderList = new Array(N);
   }
 
@@ -109,6 +110,7 @@ export class Sim {
   frame(clock, enabledTypes) {
     const pos = this.positions;
     const col = this.colors;
+    const rad = this.radii;
     const rl = this.renderList;
     const out = this._pt;
     const buckets = [0, 0, 0, 0, 0, 0];
@@ -125,6 +127,8 @@ export class Sim {
       col[m * 4 + 1] = c[1];
       col[m * 4 + 2] = c[2];
       col[m * 4 + 3] = 255;
+      // Late trains read larger so the eye is drawn to problems, not every dot equally.
+      rad[m] = delay >= 21 ? 5.4 : delay >= 11 ? 4.5 : delay >= 6 ? 3.7 : 3;
       rl[m] = tr;
       tr._delay = delay; // stash for the detail panel / tooltip
       if (delay >= 6) delayed++;
